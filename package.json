@@ -1,0 +1,21 @@
+{
+  "name": "wabot-engine",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.89.0",
+    "@hapi/boom": "^10.0.1",
+    "@supabase/supabase-js": "^2.103.2",
+    "@whiskeysockets/baileys": "^6.7.16",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
