@@ -7,12 +7,15 @@ const {
 const { Boom } = require('@hapi/boom');
 const Anthropic = require('@anthropic-ai/sdk');
 const { createClient } = require('@supabase/supabase-js');
-const qrcode = require('qrcode-terminal');
+const qrcodeTerminal = require('qrcode-terminal');
+const qrcode = require('qrcode');
 const express = require('express');
 require('dotenv').config();
 
 const app = express();
 app.use(express.json());
+
+let currentQR = null;
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
@@ -84,8 +87,9 @@ async function startBot() {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
-      console.log('\n📱 Scanne ce QR code avec WhatsApp :');
-      qrcode.generate(qr, { small: true });
+      currentQR = qr;
+      console.log('\n📱 Scanne ce QR code avec WhatsApp (ou via /qr dans le navigateur) :');
+      qrcodeTerminal.generate(qr, { small: true });
     }
 
     if (connection === 'close') {
@@ -102,6 +106,7 @@ async function startBot() {
         startBot();
       }
     } else if (connection === 'open') {
+      currentQR = null;
       console.log('✅ Bot WhatsApp connecté !');
     }
   });
@@ -171,6 +176,35 @@ async function startBot() {
 }
 
 app.get('/', (req, res) => res.send('WaBot Engine en ligne ✅'));
+
+app.get('/qr', async (req, res) => {
+  if (!currentQR) {
+    return res.send(`<!DOCTYPE html><html><head><meta charset="utf-8">
+      <title>WaBot QR</title>
+      <meta http-equiv="refresh" content="5">
+      <style>body{font-family:sans-serif;text-align:center;padding:60px;}</style>
+    </head><body>
+      <h2>✅ Bot déjà connecté ou QR pas encore généré</h2>
+      <p>Cette page se rafraîchit automatiquement toutes les 5 secondes.</p>
+    </body></html>`);
+  }
+
+  const dataUrl = await qrcode.toDataURL(currentQR, { scale: 6 });
+  res.send(`<!DOCTYPE html><html><head><meta charset="utf-8">
+    <title>WaBot QR</title>
+    <meta http-equiv="refresh" content="20">
+    <style>
+      body{font-family:sans-serif;text-align:center;padding:40px;background:#f5f5f5;}
+      img{border:8px solid #fff;border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,.15);}
+      p{color:#555;margin-top:16px;}
+    </style>
+  </head><body>
+    <h2>📱 Scanner avec WhatsApp</h2>
+    <img src="${dataUrl}" alt="QR Code WhatsApp"/>
+    <p>Ouvre WhatsApp → Appareils connectés → Lier un appareil</p>
+    <p><small>Ce QR code expire dans ~20 secondes. La page se rafraîchit automatiquement.</small></p>
+  </body></html>`);
+});
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
