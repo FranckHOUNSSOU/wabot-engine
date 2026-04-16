@@ -1,8 +1,9 @@
 const {
   default: makeWASocket,
   DisconnectReason,
-  useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  initAuthCreds,
+  BufferJSON,
 } = require('@whiskeysockets/baileys');
 const { Boom } = require('@hapi/boom');
 const Anthropic = require('@anthropic-ai/sdk');
@@ -16,9 +17,60 @@ const app = express();
 app.use(express.json());
 
 let currentQR = null;
+let isReconnecting = false;
+let waVersion = null;
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+const supabaseService = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+
+async function useSupabaseAuthState() {
+  const { data } = await supabaseService
+    .from('whatsapp_session')
+    .select('data')
+    .eq('id', 'session')
+    .single();
+
+  let creds = data ? JSON.parse(data.data, BufferJSON.reviver).creds : initAuthCreds();
+  let keys = data ? JSON.parse(data.data, BufferJSON.reviver).keys : {};
+
+  const saveState = async () => {
+    await supabaseService
+      .from('whatsapp_session')
+      .upsert({ id: 'session', data: JSON.stringify({ creds, keys }, BufferJSON.replacer) });
+  };
+
+  return {
+    state: {
+      creds,
+      keys: {
+        get: (type, ids) => {
+          const key = keys[type];
+          return ids.reduce((dict, id) => {
+            const value = key?.[id];
+            if (value) dict[id] = value;
+            return dict;
+          }, {});
+        },
+        set: async (data) => {
+          for (const category in data) {
+            keys[category] = keys[category] || {};
+            Object.assign(keys[category], data[category]);
+          }
+          await saveState();
+        },
+      },
+    },
+    saveCreds: saveState,
+  };
+}
+
+async function clearSupabaseSession() {
+  await supabaseService
+    .from('whatsapp_session')
+    .delete()
+    .eq('id', 'session');
+}
 
 async function buildSystemPrompt() {
   const { data: config } = await supabase.from('bot_config').select('*').single();
@@ -67,13 +119,28 @@ TRANSFERT HUMAIN :
   return { prompt, ownerPhone: config?.owner_phone || process.env.OWNER_PHONE };
 }
 
+async function scheduleReconnect(clearSession = false, delayMs = 5000) {
+  if (isReconnecting) return;
+  isReconnecting = true;
+  setTimeout(async () => {
+    if (clearSession) await clearSupabaseSession();
+    isReconnecting = false;
+    startBot();
+  }, delayMs);
+}
+
 async function startBot() {
-  const { state, saveCreds } = await useMultiFileAuthState('auth_info');
-  const { version } = await fetchLatestBaileysVersion();
-  console.log(`Baileys version : ${version.join('.')}`);
+  // Récupérer la version WA une seule fois
+  if (!waVersion) {
+    const { version } = await fetchLatestBaileysVersion();
+    waVersion = version;
+    console.log(`Baileys version : ${waVersion.join('.')}`);
+  }
+
+  const { state, saveCreds } = await useSupabaseAuthState();
 
   const sock = makeWASocket({
-    version,
+    version: waVersion,
     auth: state,
     printQRInTerminal: false,
     browser: ['WaBot', 'Chrome', '120.0.0'],
@@ -83,30 +150,29 @@ async function startBot() {
 
   sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', (update) => {
+  sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
       currentQR = qr;
-      console.log('\n📱 Scanne ce QR code avec WhatsApp (ou via /qr dans le navigateur) :');
+      console.log('\n📱 Scanne ce QR code via /qr dans le navigateur :');
       qrcodeTerminal.generate(qr, { small: true });
     }
 
     if (connection === 'close') {
       const statusCode = new Boom(lastDisconnect?.error)?.output?.statusCode;
       const isLoggedOut = statusCode === DisconnectReason.loggedOut;
-      const isQRTimeout = lastDisconnect?.error?.message === 'QR refs attempts ended';
 
       if (isLoggedOut) {
-        console.log('Déconnecté. Supprime le dossier auth_info et relance le bot.');
-      } else if (isQRTimeout) {
-        console.log('QR code non scanné à temps. Relance node index.js pour un nouveau QR code.');
+        console.log('Déconnecté de WhatsApp. Effacement de la session dans 5s...');
+        scheduleReconnect(true);
       } else {
-        console.log('Connexion fermée, reconnexion...');
-        startBot();
+        console.log('Connexion fermée, reconnexion dans 5s...');
+        scheduleReconnect(false);
       }
     } else if (connection === 'open') {
       currentQR = null;
+      isReconnecting = false;
       console.log('✅ Bot WhatsApp connecté !');
     }
   });
